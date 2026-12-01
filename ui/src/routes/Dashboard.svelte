@@ -7,6 +7,7 @@
     formatResetTimestamp,
     hasShortWindow,
     matchZone,
+    paceDelta,
     projectedPeak,
     windowLabel,
     windowMs,
@@ -250,7 +251,8 @@
   {@const zones = paceZones[paceWindow]}
   {@const over = peak > 100}
   {@const capped = pct >= 99}
-  {@const zone = capped ? zones[zones.length - 1] : matchZone(peak, zones)}
+  {@const delta = paceDelta(pct, timePct)}
+  {@const zone = capped ? zones[zones.length - 1] : matchZone(delta, zones)}
   {@const fillW = clampPct(pct)}
   {@const peakEnd = clampPct(peak)}
   {@const ghostW = Math.max(0, peakEnd - fillW)}
@@ -259,7 +261,6 @@
   {@const gapOk = peakPos - nowPos >= 13}
   {@const showPeak = !capped && peak - pct >= 3 && (over || gapOk)}
   {@const showNow = !capped && (!over || peakPos - nowPos >= 13)}
-  {@const delta = Math.round(pct - timePct)}
   {@const showDelta = showPaceDelta && !(pct <= 0 && timePct <= 0)}
   {@const timePos = clampPct(timePct)}
   {@const showTimeTick = timePct > 0.5 && timePct < 99.5}

@@ -5,11 +5,21 @@ import {
   formatResetTimestamp,
   hasShortWindow,
   matchZone,
+  paceDelta,
   projectedPeak,
   type PaceZone,
   windowLabel,
   windowMs,
 } from "./dashboard";
+
+describe("paceDelta", () => {
+  it("is the absolute gap between usage and elapsed time, rounded like the bar label", () => {
+    expect(paceDelta(2, 1)).toBe(1);
+    expect(paceDelta(25, 5)).toBe(20);
+    expect(paceDelta(30, 50)).toBe(-20);
+    expect(paceDelta(10.6, 5)).toBe(6);
+  });
+});
 
 describe("projectedPeak", () => {
   it("projects a week once enough time has elapsed to avoid startup noise", () => {

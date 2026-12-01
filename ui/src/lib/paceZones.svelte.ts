@@ -5,7 +5,13 @@ export type PaceZoneMap = Record<PaceWindow, PaceZone[]>;
 export type OverrideChannel = "bg" | "border";
 
 const STORAGE_KEY = "claudar-pace-zones";
+/** Version 2: `upTo` is a pace delta in points. Unversioned data stored
+ *  projected-peak percentages and is migrated on load. */
+const STORAGE_VERSION = 2;
 const MAX_ZONES = 8;
+/** Lowest possible pace delta (0% used, 100% elapsed) — the implicit lower
+ *  bound of the first zone. */
+export const ZONE_FLOOR = -100;
 const MIN_ZONE_GAP_PCT = 1;
 const UNDO_SECONDS = 10;
 /** Representative lightness for each channel, matching the ladder in
@@ -19,15 +25,15 @@ function zoneId(): string {
     : `zone-${Math.random().toString(36).slice(2)}`;
 }
 
-/** Same breakpoints as the fixed tiers this replaces: on/under pace, a small
- *  (<=10%) projected overage (the goldilocks sweet spot — a limit that resets
- *  on a timer is wasted if it's never used up), a moderate overage, and a
- *  large one or a capped limit. */
+/** On/under pace, a small lead (the goldilocks sweet spot — a limit that
+ *  resets on a timer is wasted if it's never used up), a moderate lead, and a
+ *  large one or a capped limit. Breakpoints are pace-delta points; at the
+ *  window midpoint they line up with the old 110%/125% projection tiers. */
 export function defaultZones(): PaceZone[] {
   return [
-    { id: zoneId(), upTo: 100, hue: 142, saturation: 70, label: "Under pace" },
-    { id: zoneId(), upTo: 110, hue: 175, saturation: 70, label: "Sweet spot" },
-    { id: zoneId(), upTo: 125, hue: 38, saturation: 90, label: "Over pace" },
+    { id: zoneId(), upTo: 0, hue: 142, saturation: 70, label: "Under pace" },
+    { id: zoneId(), upTo: 5, hue: 175, saturation: 70, label: "Sweet spot" },
+    { id: zoneId(), upTo: 12, hue: 38, saturation: 90, label: "Over pace" },
     { id: zoneId(), upTo: null, hue: 0, saturation: 80, label: "Critical" },
   ];
 }
@@ -37,9 +43,9 @@ export function defaultZones(): PaceZone[] {
  *  in the app's `status-colorblind` palette. */
 export function colorblindZones(): PaceZone[] {
   return [
-    { id: zoneId(), upTo: 100, hue: 203, saturation: 100, label: "Under pace" },
-    { id: zoneId(), upTo: 110, hue: 160, saturation: 70, label: "Sweet spot" },
-    { id: zoneId(), upTo: 125, hue: 36, saturation: 100, label: "Over pace" },
+    { id: zoneId(), upTo: 0, hue: 203, saturation: 100, label: "Under pace" },
+    { id: zoneId(), upTo: 5, hue: 160, saturation: 70, label: "Sweet spot" },
+    { id: zoneId(), upTo: 12, hue: 36, saturation: 100, label: "Over pace" },
     { id: zoneId(), upTo: null, hue: 294, saturation: 75, label: "Critical" },
   ];
 }
@@ -50,11 +56,15 @@ export function colorblindZones(): PaceZone[] {
  * strictly inside that zone's own range, if it would leave either side
  * thinner than `MIN_ZONE_GAP_PCT`, or if the zone count is already at the cap.
  */
+export function zoneLowerBound(zones: PaceZone[], index: number): number {
+  return index === 0 ? ZONE_FLOOR : (zones[index - 1].upTo as number);
+}
+
 export function splitZoneAt(zones: PaceZone[], id: string, splitAt: number): PaceZone[] {
   if (zones.length >= MAX_ZONES) return zones;
   const i = zones.findIndex((z) => z.id === id);
   if (i === -1) return zones;
-  const lower = i === 0 ? 0 : (zones[i - 1].upTo as number);
+  const lower = zoneLowerBound(zones, i);
   const upper = zones[i].upTo;
   if (splitAt < lower + MIN_ZONE_GAP_PCT) return zones;
   if (upper != null && splitAt > upper - MIN_ZONE_GAP_PCT) return zones;
@@ -73,7 +83,7 @@ export function splitZoneAt(zones: PaceZone[], id: string, splitAt: number): Pac
 /**
  * Remove the zone `id` by merging it into its preceding zone (which absorbs
  * its upper bound). The first zone has no preceding zone, so removing it just
- * drops it — the next zone then implicitly starts at 0%. Refuses to drop the
+ * drops it — the next zone then implicitly starts at the floor. Refuses to drop the
  * last remaining zone.
  */
 export function mergeZone(zones: PaceZone[], id: string): PaceZone[] {
@@ -102,7 +112,7 @@ export function setZoneColor(zones: PaceZone[], id: string, hue: number, saturat
 export function moveBoundary(zones: PaceZone[], id: string, upTo: number): PaceZone[] {
   const i = zones.findIndex((z) => z.id === id);
   if (i === -1 || zones[i].upTo == null) return zones;
-  const lower = i === 0 ? 0 : (zones[i - 1].upTo as number);
+  const lower = zoneLowerBound(zones, i);
   const upper = zones[i + 1]?.upTo ?? null;
   if (upTo < lower + MIN_ZONE_GAP_PCT) return zones;
   if (upper != null && upTo > upper - MIN_ZONE_GAP_PCT) return zones;
@@ -212,13 +222,42 @@ export function contrastRatio(hexA: string, hexB: string): number {
 export { matchZone };
 export type { PaceZone };
 
+/**
+ * Convert zones saved when `upTo` was a projected-peak percentage into
+ * pace-delta points, keeping the user's labels and colours. At the window
+ * midpoint, projection P corresponds to a delta of (P - 100) / 2, so 110% →
+ * +5 and 125% → +12.5. Falls back to the defaults if the result isn't a valid
+ * ascending list inside the delta range.
+ */
+export function migrateProjectedZones(zones: PaceZone[]): PaceZone[] {
+  const next = zones.map((z) => (z.upTo == null ? z : { ...z, upTo: (z.upTo - 100) / 2 }));
+  let prev = ZONE_FLOOR;
+  for (const [i, z] of next.entries()) {
+    if (z.upTo == null) {
+      if (i !== next.length - 1) return defaultZones();
+      continue;
+    }
+    if (z.upTo <= prev || z.upTo >= 100) return defaultZones();
+    prev = z.upTo;
+  }
+  return next;
+}
+
 function readZones(): PaceZoneMap {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { five_hour: defaultZones(), seven_day: defaultZones() };
-    const parsed = JSON.parse(raw) as Partial<PaceZoneMap>;
+    const parsed = JSON.parse(raw) as Partial<PaceZoneMap> & { version?: number };
     if (!parsed.five_hour?.length || !parsed.seven_day?.length) throw new Error("incomplete");
-    return { five_hour: parsed.five_hour, seven_day: parsed.seven_day };
+    if (parsed.version === STORAGE_VERSION) {
+      return { five_hour: parsed.five_hour, seven_day: parsed.seven_day };
+    }
+    const migrated = {
+      five_hour: migrateProjectedZones(parsed.five_hour),
+      seven_day: migrateProjectedZones(parsed.seven_day),
+    };
+    persist(migrated);
+    return migrated;
   } catch {
     return { five_hour: defaultZones(), seven_day: defaultZones() };
   }
@@ -226,7 +265,7 @@ function readZones(): PaceZoneMap {
 
 function persist(zones: PaceZoneMap) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(zones));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: STORAGE_VERSION, ...zones }));
   } catch {
     // The edit stays active for this session if storage is unavailable.
   }

@@ -1,3 +1,23 @@
+## 2026-10-08 · Pace-bar colour follows the absolute pace delta, not the projection
+
+**What:** Zone colour is now picked by `paceDelta` = round(usage% − time%), the same number as the
+"+N%" under the bar, instead of `projectedPeak`. Zone `upTo` values are now delta points: defaults
+are under pace < 0, sweet spot < +5, over pace < +12, critical above (the first zone is open-ended
+below, floor −100). Saved zones are stored with `version: 2`. Unversioned (projected-%) zones are
+migrated on load via `(upTo − 100) / 2`, which keeps labels and colours. If the migrated list is
+invalid, it falls back to the defaults.
+
+**Why:** A ratio blows up early in a window: 2% used at 1% elapsed projects to 200% and shows as
+critical, even though only 1 point of budget has gone early. The absolute gap stays calm until real
+budget is burned early, and it still flags heavy early use (25% at 5% → +20, critical). At the window
+midpoint the new defaults match the old 110%/125% tiers. Considered alternatives: a damped projection
+`(pct+10)/(t+10)` (smaller change, but the colour wouldn't match the delta shown) and a hybrid
+ratio+delta gate (too hard to explain in Settings). "Projected at reset" stays as tooltip text, and
+the backend `predicted` value no longer affects colour.
+
+**Verification:** `vitest run` — 64/64, `vite build` clean. Not yet checked in the running app
+(Dashboard colours, Settings zone editor with negative bounds, migration of an existing saved config).
+
 ## 2026-10-07 · Early-window projection floors elapsed time instead of freezing at current usage
 
 **What:** `projectedPeak` (ui/src/lib/dashboard.ts) no longer returns the current usage when less

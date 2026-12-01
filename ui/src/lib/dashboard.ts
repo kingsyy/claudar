@@ -14,10 +14,11 @@ export type PaceZoneOverrides = {
 
 /**
  * A user-editable band of the pace bar. `upTo` is this zone's exclusive upper
- * bound (on the projected-peak percentage); `null` only on the last zone,
- * which is open-ended above. Zones are a sorted, contiguous, non-overlapping
- * list by construction — there's no separate min, since it's always the
- * previous zone's `upTo` (or 0 for the first).
+ * bound on the pace delta (usage% minus time-elapsed%, in percentage points);
+ * `null` only on the last zone, which is open-ended above. Zones are a sorted,
+ * contiguous, non-overlapping list by construction — there's no separate min,
+ * since it's always the previous zone's `upTo` (the first zone is open-ended
+ * below).
  */
 export type PaceZone = {
   id: string;
@@ -28,10 +29,21 @@ export type PaceZone = {
   overrides?: PaceZoneOverrides;
 };
 
-/** The zone whose range contains `peak`, walking zones in order since each
+/** The zone whose range contains `delta`, walking zones in order since each
  *  one's range ends where the next begins. */
-export function matchZone(peak: number, zones: PaceZone[]): PaceZone {
-  return zones.find((z) => z.upTo == null || peak < z.upTo) ?? zones[zones.length - 1];
+export function matchZone(delta: number, zones: PaceZone[]): PaceZone {
+  return zones.find((z) => z.upTo == null || delta < z.upTo) ?? zones[zones.length - 1];
+}
+
+/**
+ * How far usage runs ahead of an even pace, in percentage points, rounded to
+ * match the "+N%" shown under the bar. Drives the zone colour instead of the
+ * projection: a ratio explodes early in a window (2% used at 1% elapsed
+ * projects to 200%), while the absolute gap stays small until real budget
+ * has been burned ahead of time.
+ */
+export function paceDelta(pct: number, timePct: number): number {
+  return Math.round(pct - timePct);
 }
 
 /**

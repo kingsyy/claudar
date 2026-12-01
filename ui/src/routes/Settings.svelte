@@ -17,6 +17,7 @@
   } from "../lib/visuals.svelte";
   import {
     derivedZoneHex,
+    zoneLowerBound,
     dismissUndo as dismissZoneUndo,
     hexToHsl,
     hslToHex,
@@ -96,16 +97,17 @@
     { id: "seven_day", label: "7-day" },
   ];
 
-  function zoneLowerBound(zones: PaceZone[], index: number): number {
-    return index === 0 ? 0 : (zones[index - 1].upTo as number);
-  }
-
   /** How wide to draw a zone's segment in the proportional preview strip —
-   *  the open-ended last zone has no real upper bound, so it gets a fixed
-   *  representative width instead of an infinite one. */
+   *  the first and last zones run out to the extremes of the delta range, so
+   *  they get a fixed representative width instead of a huge one. */
   function zoneSegmentWidth(zones: PaceZone[], index: number): number {
     const upper = zones[index].upTo;
-    return upper != null ? Math.max(upper - zoneLowerBound(zones, index), 1) : 20;
+    if (index === 0 || upper == null) return 8;
+    return Math.max(upper - zoneLowerBound(zones, index), 1);
+  }
+
+  function signedPct(value: number): string {
+    return value > 0 ? `+${value}%` : value < 0 ? `−${Math.abs(value)}%` : "0%";
   }
 
   function handleZoneColorChange(window: PaceWindow, id: string, hex: string) {
@@ -130,7 +132,8 @@
   function handleSplitZone(window: PaceWindow, zones: PaceZone[], index: number) {
     const lower = zoneLowerBound(zones, index);
     const upper = zones[index].upTo;
-    const splitAt = upper != null ? Math.round((lower + upper) / 2) : lower + 25;
+    const splitAt =
+      index === 0 ? (upper as number) - 5 : upper != null ? Math.round((lower + upper) / 2) : lower + 10;
     splitZone(window, zones[index].id, splitAt);
   }
 
@@ -883,7 +886,9 @@
         <section class="card">
           <h2>Pace bar colours</h2>
           <p class="hint">
-            Add or remove the breakpoints between zones and pick a colour for each.
+            Colour follows the pace delta: how many percentage points of the limit you've used
+            ahead of (+) or behind (−) an even pace. Add or remove the breakpoints between zones
+            and pick a colour for each.
             Brightness adjusts automatically for readable contrast in light, dark, and
             high-contrast mode — you're only choosing the hue.
           </p>
@@ -930,14 +935,14 @@
                     value={zone.label}
                     onchange={(e) => relabelZone(zoneWindow, zone.id, e.currentTarget.value)}
                   />
-                  <span class="zone-from">from {zoneLowerBound(zones, i)}%</span>
+                  <span class="zone-from">{i === 0 ? "below" : `from ${signedPct(zoneLowerBound(zones, i))}`}</span>
                   {#if zone.upTo != null}
                     <label class="zone-to">
-                      to
+                      {i === 0 ? "" : "to"}
                       <input
                         type="number"
                         min={zoneLowerBound(zones, i) + 1}
-                        max="500"
+                        max="99"
                         value={zone.upTo}
                         aria-label={`${zone.label} upper bound`}
                         onchange={(e) => moveZoneBoundary(zoneWindow, zone.id, Number(e.currentTarget.value))}

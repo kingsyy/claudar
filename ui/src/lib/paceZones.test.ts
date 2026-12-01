@@ -10,6 +10,7 @@ import {
   hslToHex,
   matchZone,
   mergeZone,
+  migrateProjectedZones,
   moveBoundary,
   setZoneColor,
   setZoneLabel,
@@ -20,64 +21,83 @@ import {
 } from "./paceZones.svelte";
 
 describe("defaultZones / colorblindZones", () => {
-  it("cover 0% to open-ended with four contiguous zones", () => {
+  it("cover the delta range with four contiguous zones", () => {
     for (const zones of [defaultZones(), colorblindZones()]) {
-      expect(zones.map((z) => z.upTo)).toEqual([100, 110, 125, null]);
+      expect(zones.map((z) => z.upTo)).toEqual([0, 5, 12, null]);
       expect(new Set(zones.map((z) => z.id)).size).toBe(4);
     }
   });
 
-  it("matches the default projection into the sweet-spot zone", () => {
-    expect(matchZone(105, defaultZones()).label).toBe("Sweet spot");
+  it("matches pace deltas into the expected zones", () => {
+    const zones = defaultZones();
+    expect(matchZone(-20, zones).label).toBe("Under pace");
+    expect(matchZone(1, zones).label).toBe("Sweet spot"); // 2% used at 1% elapsed
+    expect(matchZone(8, zones).label).toBe("Over pace");
+    expect(matchZone(20, zones).label).toBe("Critical"); // 25% used at 5% elapsed
+  });
+});
+
+describe("migrateProjectedZones", () => {
+  const old = (upTos: (number | null)[]): PaceZone[] =>
+    upTos.map((upTo, i) => ({ id: `z${i}`, upTo, hue: i * 40, saturation: 50, label: `Zone ${i}` }));
+
+  it("maps projected-peak breakpoints to midpoint-equivalent deltas, keeping colours and labels", () => {
+    const next = migrateProjectedZones(old([100, 110, 125, null]));
+    expect(next.map((z) => z.upTo)).toEqual([0, 5, 12.5, null]);
+    expect(next[2]).toMatchObject({ id: "z2", hue: 80, label: "Zone 2" });
+  });
+
+  it("falls back to defaults when the result leaves the delta range", () => {
+    expect(migrateProjectedZones(old([100, 400, null])).map((z) => z.upTo)).toEqual([0, 5, 12, null]);
   });
 });
 
 describe("splitZoneAt", () => {
-  const zones = defaultZones(); // upTo: 100, 110, 125, null
+  const zones = defaultZones(); // upTo: 0, 5, 12, null
 
   it("splits a zone into two, copying its colour into the new lower zone", () => {
-    const next = splitZoneAt(zones, zones[0].id, 50);
-    expect(next.map((z) => z.upTo)).toEqual([50, 100, 110, 125, null]);
+    const next = splitZoneAt(zones, zones[0].id, -5);
+    expect(next.map((z) => z.upTo)).toEqual([-5, 0, 5, 12, null]);
     expect(next[0].hue).toBe(zones[0].hue);
     expect(next[0].saturation).toBe(zones[0].saturation);
   });
 
   it("splits the open-ended last zone", () => {
-    const next = splitZoneAt(zones, zones[3].id, 150);
-    expect(next.map((z) => z.upTo)).toEqual([100, 110, 125, 150, null]);
+    const next = splitZoneAt(zones, zones[3].id, 20);
+    expect(next.map((z) => z.upTo)).toEqual([0, 5, 12, 20, null]);
   });
 
   it("refuses a split outside the target zone's own range", () => {
-    expect(splitZoneAt(zones, zones[0].id, 105)).toBe(zones);
-    expect(splitZoneAt(zones, zones[1].id, 100)).toBe(zones);
+    expect(splitZoneAt(zones, zones[0].id, 3)).toBe(zones);
+    expect(splitZoneAt(zones, zones[1].id, 0)).toBe(zones);
   });
 
   it("refuses a split that would leave a sliver thinner than the minimum gap", () => {
+    expect(splitZoneAt(zones, zones[0].id, -100)).toBe(zones);
     expect(splitZoneAt(zones, zones[0].id, 0)).toBe(zones);
-    expect(splitZoneAt(zones, zones[0].id, 100)).toBe(zones);
   });
 
   it("refuses to grow past the zone cap", () => {
     let many = defaultZones();
     for (let i = 0; i < 10; i++) {
-      many = splitZoneAt(many, many[0].id, (i + 1) * 2);
+      many = splitZoneAt(many, many[0].id, -(i + 1) * 2);
     }
     expect(many.length).toBeLessThanOrEqual(8);
   });
 });
 
 describe("mergeZone", () => {
-  const zones = defaultZones(); // upTo: 100, 110, 125, null
+  const zones = defaultZones(); // upTo: 0, 5, 12, null
 
   it("merges a middle zone into its predecessor", () => {
     const next = mergeZone(zones, zones[1].id);
-    expect(next.map((z) => z.upTo)).toEqual([110, 125, null]);
+    expect(next.map((z) => z.upTo)).toEqual([5, 12, null]);
     expect(next[0].label).toBe(zones[0].label);
   });
 
   it("drops the first zone rather than merging it backward", () => {
     const next = mergeZone(zones, zones[0].id);
-    expect(next.map((z) => z.upTo)).toEqual([110, 125, null]);
+    expect(next.map((z) => z.upTo)).toEqual([5, 12, null]);
     expect(next[0].label).toBe(zones[1].label);
   });
 
@@ -100,20 +120,25 @@ describe("setZoneColor / setZoneLabel", () => {
 });
 
 describe("moveBoundary", () => {
-  const zones = defaultZones(); // upTo: 100, 110, 125, null
+  const zones = defaultZones(); // upTo: 0, 5, 12, null
 
   it("moves the boundary between a zone and the one after it", () => {
-    const next = moveBoundary(zones, zones[1].id, 115);
-    expect(next.map((z) => z.upTo)).toEqual([100, 115, 125, null]);
+    const next = moveBoundary(zones, zones[1].id, 8);
+    expect(next.map((z) => z.upTo)).toEqual([0, 8, 12, null]);
+  });
+
+  it("lets the first zone's boundary go negative", () => {
+    const next = moveBoundary(zones, zones[0].id, -10);
+    expect(next.map((z) => z.upTo)).toEqual([-10, 5, 12, null]);
   });
 
   it("is a no-op on the open-ended last zone", () => {
-    expect(moveBoundary(zones, zones[3].id, 200)).toBe(zones);
+    expect(moveBoundary(zones, zones[3].id, 50)).toBe(zones);
   });
 
   it("refuses a value that would collapse a neighbouring zone", () => {
-    expect(moveBoundary(zones, zones[1].id, 100)).toBe(zones); // too close to the previous bound
-    expect(moveBoundary(zones, zones[1].id, 125)).toBe(zones); // too close to the next bound
+    expect(moveBoundary(zones, zones[1].id, 0)).toBe(zones); // too close to the previous bound
+    expect(moveBoundary(zones, zones[1].id, 12)).toBe(zones); // too close to the next bound
   });
 });
 
