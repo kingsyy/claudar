@@ -11,6 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.10] — 2026-12-02
+
+### Changed
+
+- Usage bars are colored by the difference between usage and elapsed time.
+  Custom pace zones are migrated with their labels and colors.
+- The optional web dashboard shares the desktop dashboard layout, including
+  usage details, reset countdowns, and a theme switcher.
+
+### Fixed
+
+- Pace zone editing keeps breakpoints within the supported range.
+- Missing web assets return 404, and the dashboard offers copy controls only
+  where clipboard access is available.
+- The release workflow builds from locked Rust dependencies and publishes the
+  update feed after the platform builds finish.
+
 ## [0.4.9] — 2026-10-07
 
 ### Added
@@ -140,7 +157,8 @@ The first release of the desktop app. Claude Notify became **Claudar**.
 Early CLI-only releases: usage polling, threshold notifications, and launchd/systemd
 service installation.
 
-[Unreleased]: https://github.com/kingsyy/claudar/compare/v0.4.9...HEAD
+[Unreleased]: https://github.com/kingsyy/claudar/compare/v0.4.10...HEAD
+[0.4.10]: https://github.com/kingsyy/claudar/compare/v0.4.8...v0.4.10
 [0.4.9]: https://github.com/kingsyy/claudar/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/kingsyy/claudar/compare/v0.4.6...v0.4.8
 [0.4.6]: https://github.com/kingsyy/claudar/compare/v0.4.4...v0.4.6

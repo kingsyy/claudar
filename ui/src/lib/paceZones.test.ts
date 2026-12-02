@@ -47,8 +47,12 @@ describe("migrateProjectedZones", () => {
     expect(next[2]).toMatchObject({ id: "z2", hue: 80, label: "Zone 2" });
   });
 
-  it("falls back to defaults when the result leaves the delta range", () => {
-    expect(migrateProjectedZones(old([100, 400, null])).map((z) => z.upTo)).toEqual([0, 5, 12, null]);
+  it("preserves customized zones whose projected breakpoints exceed the delta range", () => {
+    const zones = old([100, 298, 300, 400, 500, null]);
+    zones[3].overrides = { bg: "#123456" };
+    const next = migrateProjectedZones(zones);
+    expect(next.map((z) => z.upTo)).toEqual([0, 96, 97, 98, 99, null]);
+    expect(next.map(({ upTo, ...zone }) => zone)).toEqual(zones.map(({ upTo, ...zone }) => zone));
   });
 });
 
@@ -65,6 +69,10 @@ describe("splitZoneAt", () => {
   it("splits the open-ended last zone", () => {
     const next = splitZoneAt(zones, zones[3].id, 20);
     expect(next.map((z) => z.upTo)).toEqual([0, 5, 12, 20, null]);
+  });
+
+  it("rejects a split above the maximum editable boundary", () => {
+    expect(splitZoneAt(zones, zones[3].id, 105)).toBe(zones);
   });
 
   it("refuses a split outside the target zone's own range", () => {
@@ -134,6 +142,10 @@ describe("moveBoundary", () => {
 
   it("is a no-op on the open-ended last zone", () => {
     expect(moveBoundary(zones, zones[3].id, 50)).toBe(zones);
+  });
+
+  it("rejects a move above the maximum editable boundary", () => {
+    expect(moveBoundary(zones, zones[2].id, 100)).toBe(zones);
   });
 
   it("refuses a value that would collapse a neighbouring zone", () => {

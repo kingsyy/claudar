@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   formatCompactResetTimestamp,
+  formatPaceDelta,
   formatResetTimestamp,
   hasShortWindow,
   matchZone,
@@ -18,6 +19,15 @@ describe("paceDelta", () => {
     expect(paceDelta(25, 5)).toBe(20);
     expect(paceDelta(30, 50)).toBe(-20);
     expect(paceDelta(10.6, 5)).toBe(6);
+  });
+});
+
+describe("formatPaceDelta", () => {
+  it("formats positive, negative, and zero deltas consistently", () => {
+    expect(formatPaceDelta(12)).toBe("+12%");
+    expect(formatPaceDelta(-5)).toBe("−5%");
+    expect(formatPaceDelta(0)).toBe("0%");
+    expect(formatPaceDelta(-0)).toBe("0%");
   });
 });
 

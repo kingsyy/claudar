@@ -35,6 +35,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      # Each matrix job merges its platform into the shared latest.json asset.
+      max-parallel: 1
       matrix:
         include:
           - platform: macos
@@ -106,7 +108,7 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "Claudar ${{ github.ref_name }}"
           releaseBody: ${{ needs.notes.outputs.body }}
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           # Publishes latest.json alongside the bundles; the app's updater
           # endpoint points at the latest release's copy.
@@ -114,4 +116,24 @@ jobs:
           # Frontend is prebuilt above; the CI config override blanks the
           # in-config beforeBuildCommand (its `npm run build` resolves against
           # ui/, not the repo root). Path is relative to projectPath.
-          args: ${{ matrix.args }} --config tauri.conf.ci.json
+          args: ${{ matrix.args }} --config tauri.conf.ci.json -- --locked
+
+  publish:
+    name: Publish completed release
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Verify the updater manifest and publish
+        run: |
+          gh release download "$TAG" --pattern latest.json
+          jq -e --arg version "${TAG#v}" '
+            .version == $version and
+            (.platforms as $platforms |
+              ["darwin-aarch64", "darwin-x86_64", "linux-x86_64", "windows-x86_64"] |
+              all(.[]; $platforms[.] | (.url | length > 0) and (.signature | length > 0)))
+          ' latest.json
+          gh release edit "$TAG" --draft=false --latest

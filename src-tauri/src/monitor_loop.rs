@@ -59,6 +59,28 @@ pub struct MonitorTasks(pub Mutex<HashMap<String, tauri::async_runtime::JoinHand
 #[derive(Default)]
 pub struct TrayUsage(pub Mutex<HashMap<String, UsagePayload>>);
 
+/// Epoch timestamp (ms) when each instance's snapshot in [`TrayUsage`] was recorded.
+#[derive(Default)]
+pub struct TrayUpdatedAt(pub Mutex<HashMap<String, i64>>);
+
+/// Record the latest usage snapshot and its timestamp for both the tray menu and web dashboard.
+pub fn record_tray_usage(app_handle: &AppHandle, instance: &str, payload: &UsagePayload) {
+    if let Some(state) = app_handle.try_state::<TrayUsage>() {
+        state
+            .0
+            .lock()
+            .unwrap()
+            .insert(instance.to_string(), payload.clone());
+    }
+    if let Some(ts_state) = app_handle.try_state::<TrayUpdatedAt>() {
+        ts_state
+            .0
+            .lock()
+            .unwrap()
+            .insert(instance.to_string(), Utc::now().timestamp_millis());
+    }
+}
+
 /// Colour levels used to encode worst-case usage in the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageLevel {
@@ -168,13 +190,7 @@ pub fn spawn_instance_task(app_handle: AppHandle, instance_name: String) {
                         set_tray_icon(&app_handle, level);
 
                         // Record the snapshot and refresh the tray dropdown.
-                        if let Some(state) = app_handle.try_state::<TrayUsage>() {
-                            state
-                                .0
-                                .lock()
-                                .unwrap()
-                                .insert(instance_name.clone(), payload.clone());
-                        }
+                        record_tray_usage(&app_handle, &instance_name, &payload);
                         refresh_tray_menu(&app_handle);
                     }
                     Err(e) => {

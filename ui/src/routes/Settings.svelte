@@ -5,6 +5,7 @@
   import Accounts from "./Accounts.svelte";
   import About from "./About.svelte";
   import { nextTabIndex } from "../lib/tabs";
+  import { formatPaceDelta } from "../lib/dashboard";
   import { setTheme, theme, type ThemePref } from "../lib/theme.svelte";
   import {
     setHighContrast,
@@ -21,6 +22,7 @@
     dismissUndo as dismissZoneUndo,
     hexToHsl,
     hslToHex,
+    MAX_ZONE_BOUNDARY,
     moveZoneBoundary,
     overrideZoneColor,
     paceZones,
@@ -106,10 +108,6 @@
     return Math.max(upper - zoneLowerBound(zones, index), 1);
   }
 
-  function signedPct(value: number): string {
-    return value > 0 ? `+${value}%` : value < 0 ? `−${Math.abs(value)}%` : "0%";
-  }
-
   function handleZoneColorChange(window: PaceWindow, id: string, hex: string) {
     const { hue, saturation } = hexToHsl(hex);
     recolorZone(window, id, hue, saturation);
@@ -133,7 +131,9 @@
     const lower = zoneLowerBound(zones, index);
     const upper = zones[index].upTo;
     const splitAt =
-      index === 0 ? (upper as number) - 5 : upper != null ? Math.round((lower + upper) / 2) : lower + 10;
+      upper == null ? Math.min(lower + 10, MAX_ZONE_BOUNDARY)
+        : index === 0 ? Math.max(upper - 5, lower + 1)
+        : (lower + upper) / 2;
     splitZone(window, zones[index].id, splitAt);
   }
 
@@ -935,17 +935,25 @@
                     value={zone.label}
                     onchange={(e) => relabelZone(zoneWindow, zone.id, e.currentTarget.value)}
                   />
-                  <span class="zone-from">{i === 0 ? "below" : `from ${signedPct(zoneLowerBound(zones, i))}`}</span>
+                  <span class="zone-from">{i === 0 ? "below" : `from ${formatPaceDelta(zoneLowerBound(zones, i))}`}</span>
                   {#if zone.upTo != null}
                     <label class="zone-to">
                       {i === 0 ? "" : "to"}
                       <input
                         type="number"
                         min={zoneLowerBound(zones, i) + 1}
-                        max="99"
+                        max={Math.min(MAX_ZONE_BOUNDARY, (zones[i + 1]?.upTo ?? MAX_ZONE_BOUNDARY + 1) - 1)}
+                        step="any"
                         value={zone.upTo}
                         aria-label={`${zone.label} upper bound`}
-                        onchange={(e) => moveZoneBoundary(zoneWindow, zone.id, Number(e.currentTarget.value))}
+                        onchange={(e) => {
+                          const input = e.currentTarget;
+                          if (Number.isFinite(input.valueAsNumber) && input.validity.valid) {
+                            moveZoneBoundary(zoneWindow, zone.id, input.valueAsNumber);
+                          } else {
+                            input.value = String(zone.upTo);
+                          }
+                        }}
                       />%
                     </label>
                   {:else}
@@ -963,7 +971,7 @@
                     type="button"
                     class="zone-split"
                     aria-label={`Split the ${zone.label} zone`}
-                    disabled={zones.length >= 8}
+                    disabled={zones.length >= 8 || (zone.upTo ?? MAX_ZONE_BOUNDARY + 1) - zoneLowerBound(zones, i) < 2}
                     onclick={() => handleSplitZone(zoneWindow, zones, i)}
                   >+</button>
                   <button

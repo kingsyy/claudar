@@ -82,10 +82,13 @@ pub async fn get_usage(app: AppHandle, instance: Option<String>) -> Result<Usage
     let config = Config::load().map_err(|e| e.to_string())?;
     let name = instance.as_deref().unwrap_or("default");
     let webview_fetcher = crate::webview_fetch::make_webview_fetcher(app.clone());
-    let sender = TauriNotificationSender { app };
-    poll_instance(&config, name, &sender, Some(&webview_fetcher))
+    let sender = TauriNotificationSender { app: app.clone() };
+    let payload = poll_instance(&config, name, &sender, Some(&webview_fetcher))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    monitor_loop::record_tray_usage(&app, name, &payload);
+    monitor_loop::refresh_tray_menu(&app);
+    Ok(payload)
 }
 
 /// Return history records for an instance, filtered to the last `since_days` days.

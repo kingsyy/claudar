@@ -12,6 +12,7 @@ const MAX_ZONES = 8;
 /** Lowest possible pace delta (0% used, 100% elapsed) — the implicit lower
  *  bound of the first zone. */
 export const ZONE_FLOOR = -100;
+export const MAX_ZONE_BOUNDARY = 99;
 const MIN_ZONE_GAP_PCT = 1;
 const UNDO_SECONDS = 10;
 /** Representative lightness for each channel, matching the ladder in
@@ -66,7 +67,7 @@ export function splitZoneAt(zones: PaceZone[], id: string, splitAt: number): Pac
   if (i === -1) return zones;
   const lower = zoneLowerBound(zones, i);
   const upper = zones[i].upTo;
-  if (splitAt < lower + MIN_ZONE_GAP_PCT) return zones;
+  if (!Number.isFinite(splitAt) || splitAt > MAX_ZONE_BOUNDARY || splitAt < lower + MIN_ZONE_GAP_PCT) return zones;
   if (upper != null && splitAt > upper - MIN_ZONE_GAP_PCT) return zones;
   const zone = zones[i];
   const next = [...zones];
@@ -114,7 +115,7 @@ export function moveBoundary(zones: PaceZone[], id: string, upTo: number): PaceZ
   if (i === -1 || zones[i].upTo == null) return zones;
   const lower = zoneLowerBound(zones, i);
   const upper = zones[i + 1]?.upTo ?? null;
-  if (upTo < lower + MIN_ZONE_GAP_PCT) return zones;
+  if (!Number.isFinite(upTo) || upTo > MAX_ZONE_BOUNDARY || upTo < lower + MIN_ZONE_GAP_PCT) return zones;
   if (upper != null && upTo > upper - MIN_ZONE_GAP_PCT) return zones;
   return zones.map((z, idx) => (idx === i ? { ...z, upTo } : z));
 }
@@ -226,19 +227,21 @@ export type { PaceZone };
  * Convert zones saved when `upTo` was a projected-peak percentage into
  * pace-delta points, keeping the user's labels and colours. At the window
  * midpoint, projection P corresponds to a delta of (P - 100) / 2, so 110% →
- * +5 and 125% → +12.5. Falls back to the defaults if the result isn't a valid
- * ascending list inside the delta range.
+ * +5 and 125% → +12.5. Compress high breakpoints against the ceiling while
+ * keeping the zone order and customization.
  */
 export function migrateProjectedZones(zones: PaceZone[]): PaceZone[] {
   const next = zones.map((z) => (z.upTo == null ? z : { ...z, upTo: (z.upTo - 100) / 2 }));
-  let prev = ZONE_FLOOR;
-  for (const [i, z] of next.entries()) {
-    if (z.upTo == null) {
-      if (i !== next.length - 1) return defaultZones();
-      continue;
-    }
-    if (z.upTo <= prev || z.upTo >= 100) return defaultZones();
-    prev = z.upTo;
+  if (next[next.length - 1]?.upTo !== null) return defaultZones();
+  let ceiling = MAX_ZONE_BOUNDARY;
+  for (let i = next.length - 2; i >= 0; i--) {
+    const zone = next[i];
+    const previous = next[i - 1]?.upTo ?? ZONE_FLOOR;
+    if (zone.upTo == null || !Number.isFinite(zone.upTo) || zone.upTo <= previous) return defaultZones();
+    const upTo = Math.min(zone.upTo, ceiling);
+    if (upTo <= ZONE_FLOOR) return defaultZones();
+    next[i] = { ...zone, upTo };
+    ceiling = upTo - MIN_ZONE_GAP_PCT;
   }
   return next;
 }

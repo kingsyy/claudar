@@ -1,23 +1,24 @@
 use claudar_core::{
-    config::Config,
+    config::{Config, Provider},
     history,
     monitor::UsagePayload,
 };
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
-    response::Html,
+    http::{header, StatusCode, Uri},
+    response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 use chrono::{Duration as ChronoDuration, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
+use std::path::{Component, Path};
 use std::str::FromStr;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
-use crate::monitor_loop::TrayUsage;
+use crate::monitor_loop::{TrayUpdatedAt, TrayUsage};
 
 /// Handle to the currently running web server task, if any. Lets us stop and
 /// restart it when the user flips `web.enabled` or changes bind/port in Settings.
@@ -72,9 +73,11 @@ async fn serve(app_handle: AppHandle, addr: SocketAddr) {
     let router = Router::new()
         .route("/", get(index_handler))
         .route("/healthz", get(healthz_handler))
+        .route("/api/dashboard", get(api_dashboard_handler))
         .route("/api/usage", get(api_usage_handler))
         .route("/api/history", get(api_history_handler))
         .route("/api/agent", get(api_agent_handler))
+        .fallback(get(asset_handler))
         .with_state(app_handle);
 
     if let Err(e) = axum::serve(listener, router).await {
@@ -86,8 +89,144 @@ async fn healthz_handler() -> &'static str {
     "ok"
 }
 
-async fn index_handler() -> Html<&'static str> {
-    Html(include_str!("../web/index.html"))
+fn sanitize_asset_path(uri_path: &str) -> Option<String> {
+    let trimmed = uri_path.trim_start_matches('/');
+    if trimmed.is_empty() {
+        return Some("index.html".to_string());
+    }
+
+    let mut parts = Vec::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_str()?;
+                if s.contains('\\') {
+                    return None;
+                }
+                parts.push(s);
+            }
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+
+    if parts.is_empty() {
+        Some("index.html".to_string())
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn serve_asset(app_handle: &AppHandle, rel_path: &str) -> Response {
+    let resolver = app_handle.asset_resolver();
+    // The production resolver falls back to index.html for missing paths.
+    // Check the embedded keys first so asset URLs retain proper 404 semantics.
+    let key = format!("/{rel_path}");
+    if !tauri::is_dev() && !resolver.iter().any(|(path, _)| path == key) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(asset) = resolver.get(rel_path.to_string()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    let cache_control = if rel_path.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, asset.mime_type),
+            (header::CACHE_CONTROL, cache_control.to_string()),
+        ],
+        asset.bytes,
+    )
+        .into_response()
+}
+
+async fn index_handler(State(app_handle): State<AppHandle>) -> Response {
+    let resp = serve_asset(&app_handle, "index.html");
+    if resp.status() == StatusCode::NOT_FOUND {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Dashboard assets not built — run `npm run build` in ui/ or use `cargo tauri build`.",
+        )
+            .into_response();
+    }
+    resp
+}
+
+async fn asset_handler(State(app_handle): State<AppHandle>, uri: Uri) -> Response {
+    let Some(rel_path) = sanitize_asset_path(uri.path()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    serve_asset(&app_handle, &rel_path)
+}
+
+#[derive(Serialize)]
+struct WebInstance {
+    name: String,
+    has_session: bool,
+    provider: Provider,
+}
+
+#[derive(Serialize)]
+struct WebUsageEntry {
+    #[serde(flatten)]
+    payload: UsagePayload,
+    updated_at_ms: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct WebDashboard {
+    instances: Vec<WebInstance>,
+    usage: Vec<WebUsageEntry>,
+    show_pace_delta: bool,
+}
+
+/// Combined read-only dashboard snapshot for the shared Svelte Dashboard UI.
+async fn api_dashboard_handler(State(app_handle): State<AppHandle>) -> Json<WebDashboard> {
+    let config = Config::load().unwrap_or_default();
+    let effective = config.effective_instances();
+
+    let usage_map = app_handle
+        .try_state::<TrayUsage>()
+        .map(|state| state.0.lock().unwrap().clone())
+        .unwrap_or_default();
+    let updated_map = app_handle
+        .try_state::<TrayUpdatedAt>()
+        .map(|state| state.0.lock().unwrap().clone())
+        .unwrap_or_default();
+
+    let instances = effective
+        .iter()
+        .map(|inst| WebInstance {
+            name: inst.name.clone(),
+            has_session: config
+                .session_path_for(&inst.name)
+                .map(|p| p.exists())
+                .unwrap_or(false),
+            provider: inst.provider,
+        })
+        .collect();
+
+    let usage = effective
+        .iter()
+        .filter_map(|inst| {
+            usage_map.get(&inst.name).map(|payload| WebUsageEntry {
+                payload: payload.clone(),
+                updated_at_ms: updated_map.get(&inst.name).copied(),
+            })
+        })
+        .collect();
+
+    Json(WebDashboard {
+        instances,
+        usage,
+        show_pace_delta: config.general.show_pace_delta,
+    })
 }
 
 /// Snapshot of every configured instance's latest known usage, in config order.
@@ -237,4 +376,34 @@ async fn api_agent_handler(State(app_handle): State<AppHandle>) -> Result<Json<V
         .collect();
 
     Ok(Json(payloads))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_asset_path_maps_root_to_index() {
+        assert_eq!(sanitize_asset_path("/").as_deref(), Some("index.html"));
+        assert_eq!(sanitize_asset_path("").as_deref(), Some("index.html"));
+    }
+
+    #[test]
+    fn sanitize_asset_path_allows_normal_assets() {
+        assert_eq!(
+            sanitize_asset_path("/assets/index-123.js").as_deref(),
+            Some("assets/index-123.js")
+        );
+        assert_eq!(
+            sanitize_asset_path("/favicon.svg").as_deref(),
+            Some("favicon.svg")
+        );
+    }
+
+    #[test]
+    fn sanitize_asset_path_rejects_traversal_and_backslashes() {
+        assert_eq!(sanitize_asset_path("/../Cargo.toml"), None);
+        assert_eq!(sanitize_asset_path("/assets/../../secret"), None);
+        assert_eq!(sanitize_asset_path("/assets\\index.js"), None);
+    }
 }

@@ -47,6 +47,7 @@ fn main() {
         )
         .manage(monitor_loop::MonitorTasks::default())
         .manage(monitor_loop::TrayUsage::default())
+        .manage(monitor_loop::TrayUpdatedAt::default())
         .manage(commands::AuthPorts::default())
         .manage(web_server::WebServerTask::default())
         .setup(|app| {

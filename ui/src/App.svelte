@@ -7,6 +7,8 @@
   import Settings from "./routes/Settings.svelte";
   import Wizard from "./routes/Wizard.svelte";
   import { readSidebarCollapsed, saveSidebarCollapsed } from "./lib/sidebar";
+  import { isTauri } from "./lib/runtime";
+  import { cycleTheme, theme, type ThemePref } from "./lib/theme.svelte";
 
   // Accounts and About live inside Settings as tabs — the top-level nav stays at
   // the three places you actually move between while using the app.
@@ -15,6 +17,15 @@
   type InstanceInfo = {
     name: string;
     has_session: boolean;
+  };
+
+  const inTauri = isTauri();
+
+  const themeLabels: Record<ThemePref, string> = {
+    system: "System",
+    light: "Light",
+    dark: "Dark",
+    "super-dark": "Super dark",
   };
 
   let currentRoute: Route = $state("dashboard");
@@ -66,7 +77,9 @@
     console.log("ping →", result);
   }
 
-  testIpc();
+  if (inTauri) {
+    testIpc();
+  }
 
   async function checkFirstRun() {
     try {
@@ -97,10 +110,13 @@
   }
 
   onMount(async () => {
-    await checkFirstRun();
     navCollapsed = readSidebarCollapsed();
     window.addEventListener("resize", onResize);
     window.addEventListener("keydown", onKeydown);
+
+    if (!inTauri) return;
+
+    await checkFirstRun();
 
     unlistenAuthComplete = await listen<{ instance: string }>("auth-complete", () => {
       checkFirstRun();
@@ -176,7 +192,30 @@
   </ul>
 {/snippet}
 
-{#if showWizard === true}
+{#if !inTauri}
+  <div class="app-shell">
+    <header class="topbar web-topbar">
+      <div class="topbar-brand">
+        {@render logo()}
+        <span class="topbar-title">Claudar</span>
+      </div>
+      <button
+        type="button"
+        class="theme-btn"
+        onclick={cycleTheme}
+        aria-label={`Colour theme: ${themeLabels[theme.preference]}. Click to switch.`}
+        title={`Theme: ${themeLabels[theme.preference]}`}
+      >
+        {themeLabels[theme.preference]}
+      </button>
+    </header>
+    <main class="content no-scroll-x">
+      <div class="web-container">
+        <Dashboard />
+      </div>
+    </main>
+  </div>
+{:else if showWizard === true}
   <Wizard onComplete={finishWizard} />
 {:else if showWizard === false}
   <div class="app-shell" class:wide>
@@ -540,5 +579,39 @@
   /* Dashboard must fit the narrow window — never scroll sideways. */
   .content.no-scroll-x {
     overflow-x: hidden;
+  }
+
+  .web-topbar {
+    justify-content: space-between;
+    padding: 0 0.85rem;
+  }
+
+  .theme-btn {
+    padding: 0.25rem 0.55rem;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: none;
+    color: hsl(var(--sidebar-muted));
+    font: inherit;
+    font-size: 0.72rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+  }
+
+  .theme-btn:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: hsl(var(--sidebar-fg));
+  }
+
+  .theme-btn:focus-visible {
+    outline: 2px solid hsl(var(--sidebar-fg));
+    outline-offset: 2px;
+  }
+
+  .web-container {
+    max-width: 520px;
+    width: 100%;
+    margin: 0 auto;
   }
 </style>

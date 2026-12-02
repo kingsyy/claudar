@@ -4,6 +4,7 @@
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import {
     formatCompactResetTimestamp,
+    formatPaceDelta,
     formatResetTimestamp,
     hasShortWindow,
     matchZone,
@@ -14,6 +15,7 @@
   } from "$lib/dashboard";
   import { authCommand, providerLabel, type Provider } from "$lib/provider";
   import { paceZones, zoneStyle, type PaceWindow } from "$lib/paceZones.svelte";
+  import { isTauri } from "$lib/runtime";
 
   type UsagePayload = {
     instance: string;
@@ -36,10 +38,25 @@
     provider: Provider;
   };
 
+  type WebUsageEntry = UsagePayload & {
+    updated_at_ms?: number | null;
+  };
+
+  type WebDashboardResponse = {
+    instances: InstanceInfo[];
+    usage: WebUsageEntry[];
+    show_pace_delta: boolean;
+  };
+
+  const inTauri = isTauri();
+  const canCopyReset = typeof navigator !== "undefined" && !!navigator.clipboard?.writeText;
+
   let instances = $state<InstanceInfo[]>([]);
+  let loadingInstances = $state(true);
   let showPaceDelta = $state(false);
   let usageByInstance = $state<Record<string, UsagePayload>>({});
   let errorByInstance = $state<Record<string, string>>({});
+  let webError = $state<string | null>(null);
   let now = $state(Date.now());
   let lastUpdateByInstance = $state<Record<string, number>>({});
   // Bumped on every fresh payload — drives the "just updated" shimmer.
@@ -50,6 +67,7 @@
   let unlistenAuthComplete: UnlistenFn | undefined;
   let unlistenAuthError: UnlistenFn | undefined;
   let tickInterval: ReturnType<typeof setInterval> | undefined;
+  let pollInterval: ReturnType<typeof setInterval> | undefined;
   let copyFeedbackTimeout: ReturnType<typeof setTimeout> | undefined;
   let refreshing = $state(false);
   let copiedReset = $state<string | null>(null);
@@ -59,12 +77,65 @@
     Object.values(lastUpdateByInstance).reduce((a, b) => Math.max(a, b), 0) || undefined,
   );
 
-  function markUpdated(instance: string) {
-    lastUpdateByInstance = { ...lastUpdateByInstance, [instance]: Date.now() };
-    refreshSeqByInstance = {
-      ...refreshSeqByInstance,
-      [instance]: (refreshSeqByInstance[instance] ?? 0) + 1,
-    };
+  function markUpdated(instance: string, timestamp = Date.now(), bumpSeq = true) {
+    lastUpdateByInstance = { ...lastUpdateByInstance, [instance]: timestamp };
+    if (bumpSeq) {
+      refreshSeqByInstance = {
+        ...refreshSeqByInstance,
+        [instance]: (refreshSeqByInstance[instance] ?? 0) + 1,
+      };
+    }
+  }
+
+  function usageChanged(prev: UsagePayload | undefined, next: UsagePayload): boolean {
+    if (!prev) return true;
+    return (
+      prev.five_hour_pct !== next.five_hour_pct ||
+      prev.seven_day_pct !== next.seven_day_pct ||
+      prev.resets_at !== next.resets_at ||
+      prev.seven_day_resets_at !== next.seven_day_resets_at ||
+      prev.predicted_pct !== next.predicted_pct
+    );
+  }
+
+  async function fetchWebDashboard(manual = false) {
+    try {
+      const res = await fetch("/api/dashboard", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as WebDashboardResponse;
+      instances = data.instances;
+      showPaceDelta = data.show_pace_delta;
+
+      const nextUsage: Record<string, UsagePayload> = {};
+      const nextUpdated = { ...lastUpdateByInstance };
+      const nextSeq = { ...refreshSeqByInstance };
+      const fetchedAt = Date.now();
+
+      for (const entry of data.usage) {
+        const { updated_at_ms, ...payload } = entry;
+        const prev = usageByInstance[payload.instance];
+        const ts = updated_at_ms ?? fetchedAt;
+        const changed = updated_at_ms != null
+          ? lastUpdateByInstance[payload.instance] !== updated_at_ms
+          : usageChanged(prev, payload);
+        nextUsage[payload.instance] = payload;
+        nextUpdated[payload.instance] = ts;
+        if (manual || !prev || changed) {
+          nextSeq[payload.instance] = (nextSeq[payload.instance] ?? 0) + 1;
+        }
+      }
+
+      usageByInstance = nextUsage;
+      lastUpdateByInstance = nextUpdated;
+      refreshSeqByInstance = nextSeq;
+      webError = null;
+      now = fetchedAt;
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      webError = `Couldn't reach Claudar: ${message}`;
+    } finally {
+      loadingInstances = false;
+    }
   }
 
   async function fetchUsage(instance: string) {
@@ -112,9 +183,13 @@
     if (refreshing) return;
     refreshing = true;
     try {
-      await Promise.all(
-        instances.filter((i) => i.has_session).map((i) => fetchUsage(i.name)),
-      );
+      if (inTauri) {
+        await Promise.all(
+          instances.filter((i) => i.has_session).map((i) => fetchUsage(i.name)),
+        );
+      } else {
+        await fetchWebDashboard(true);
+      }
     } finally {
       refreshing = false;
     }
@@ -138,8 +213,13 @@
   }
 
   async function copyResetTimestamp(iso: string, key: string) {
+    if (!canCopyReset) return;
     const text = formatResetTimestamp(iso);
-    await navigator.clipboard.writeText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      return;
+    }
     copiedReset = key;
     if (copyFeedbackTimeout) clearTimeout(copyFeedbackTimeout);
     copyFeedbackTimeout = setTimeout(() => {
@@ -171,64 +251,73 @@
   }
 
   onMount(async () => {
-    try {
-      instances = await invoke<InstanceInfo[]>("get_instances");
-      for (const inst of instances) loadInstance(inst);
-    } catch (e) {
-      console.error("get_instances failed", e);
-    }
-
-    try {
-      const cfg = await invoke<{ general: { show_pace_delta: boolean } }>("get_config", {});
-      showPaceDelta = cfg.general.show_pace_delta;
-    } catch (e) {
-      console.error("get_config failed", e);
-    }
-
-    unlistenUsage = await listen<UsagePayload>("usage-update", (event) => {
-      const payload = event.payload;
-      usageByInstance = { ...usageByInstance, [payload.instance]: payload };
-      markUpdated(payload.instance);
-      if (payload.instance in errorByInstance) {
-        const next = { ...errorByInstance };
-        delete next[payload.instance];
-        errorByInstance = next;
-      }
-    });
-
-    unlistenError = await listen<{ instance: string; message: string }>(
-      "monitor-error",
-      (event) => {
-        const { instance, message } = event.payload;
-        errorByInstance = { ...errorByInstance, [instance]: message };
-      },
-    );
-
-    // A login started from here changes `has_session`, so re-read the list and
-    // pull fresh usage for the account that just connected.
-    unlistenAuthComplete = await listen<{ instance: string }>("auth-complete", async (event) => {
-      loggingIn = { ...loggingIn, [event.payload.instance]: false };
+    if (inTauri) {
       try {
         instances = await invoke<InstanceInfo[]>("get_instances");
+        for (const inst of instances) loadInstance(inst);
       } catch (e) {
         console.error("get_instances failed", e);
+      } finally {
+        loadingInstances = false;
       }
-      const next = { ...errorByInstance };
-      delete next[event.payload.instance];
-      errorByInstance = next;
-      await fetchUsage(event.payload.instance);
-    });
 
-    unlistenAuthError = await listen<{ instance: string; message: string }>(
-      "auth-error",
-      (event) => {
+      try {
+        const cfg = await invoke<{ general: { show_pace_delta: boolean } }>("get_config", {});
+        showPaceDelta = cfg.general.show_pace_delta;
+      } catch (e) {
+        console.error("get_config failed", e);
+      }
+
+      unlistenUsage = await listen<UsagePayload>("usage-update", (event) => {
+        const payload = event.payload;
+        usageByInstance = { ...usageByInstance, [payload.instance]: payload };
+        markUpdated(payload.instance);
+        if (payload.instance in errorByInstance) {
+          const next = { ...errorByInstance };
+          delete next[payload.instance];
+          errorByInstance = next;
+        }
+      });
+
+      unlistenError = await listen<{ instance: string; message: string }>(
+        "monitor-error",
+        (event) => {
+          const { instance, message } = event.payload;
+          errorByInstance = { ...errorByInstance, [instance]: message };
+        },
+      );
+
+      // A login started from here changes `has_session`, so re-read the list and
+      // pull fresh usage for the account that just connected.
+      unlistenAuthComplete = await listen<{ instance: string }>("auth-complete", async (event) => {
         loggingIn = { ...loggingIn, [event.payload.instance]: false };
-        errorByInstance = {
-          ...errorByInstance,
-          [event.payload.instance]: event.payload.message,
-        };
-      },
-    );
+        try {
+          instances = await invoke<InstanceInfo[]>("get_instances");
+        } catch (e) {
+          console.error("get_instances failed", e);
+        }
+        const next = { ...errorByInstance };
+        delete next[event.payload.instance];
+        errorByInstance = next;
+        await fetchUsage(event.payload.instance);
+      });
+
+      unlistenAuthError = await listen<{ instance: string; message: string }>(
+        "auth-error",
+        (event) => {
+          loggingIn = { ...loggingIn, [event.payload.instance]: false };
+          errorByInstance = {
+            ...errorByInstance,
+            [event.payload.instance]: event.payload.message,
+          };
+        },
+      );
+    } else {
+      await fetchWebDashboard(false);
+      pollInterval = setInterval(() => {
+        fetchWebDashboard(false);
+      }, 30_000);
+    }
 
     tickInterval = setInterval(() => {
       now = Date.now();
@@ -241,6 +330,7 @@
     unlistenAuthComplete?.();
     unlistenAuthError?.();
     if (tickInterval) clearInterval(tickInterval);
+    if (pollInterval) clearInterval(pollInterval);
     if (copyFeedbackTimeout) clearTimeout(copyFeedbackTimeout);
   });
 </script>
@@ -270,6 +360,7 @@
   {@const barDescription = [
     `${pct.toFixed(1)}% of usage limit used`,
     `${timePct.toFixed(0)}% of window time elapsed`,
+    `pace delta ${formatPaceDelta(delta)}`,
     `projected usage at reset ${Math.round(peak)}%`,
     resetsAt ? `resets ${formatCompactResetTimestamp(resetsAt)}` : null,
   ]
@@ -282,18 +373,24 @@
         <span class="reset-word">resets</span>
         {#if resetsAt}
           <span class="reset-control">
-            <button
-              type="button"
-              class="reset-val"
-              onclick={() => copyResetTimestamp(resetsAt, copyKey)}
-              aria-label={`Reset in ${formatCountdown(resetsAt)}. Copy exact expiry time.`}
-            >{formatCountdown(resetsAt)}</button>
+            {#if canCopyReset}
+              <button
+                type="button"
+                class="reset-val"
+                onclick={() => copyResetTimestamp(resetsAt, copyKey)}
+                aria-label={`Reset in ${formatCountdown(resetsAt)}. Copy exact expiry time.`}
+              >{formatCountdown(resetsAt)}</button>
+            {:else}
+              <time class="reset-val" datetime={resetsAt} title={formatResetTimestamp(resetsAt)}>{formatCountdown(resetsAt)}</time>
+            {/if}
             <span class="reset-tooltip" role="status">
               <span class="reset-tooltip-label">{copiedReset === copyKey ? "Copied" : "Expires"}</span>
               <time datetime={resetsAt}>{formatResetTimestamp(resetsAt)}</time>
-              <span class="reset-tooltip-hint">
-                {copiedReset === copyKey ? "Copied to clipboard" : "Click countdown to copy"}
-              </span>
+              {#if canCopyReset}
+                <span class="reset-tooltip-hint">
+                  {copiedReset === copyKey ? "Copied to clipboard" : "Click countdown to copy"}
+                </span>
+              {/if}
             </span>
           </span>
         {:else}
@@ -339,6 +436,7 @@
       <div class="bar-tooltip" role="tooltip">
         <div><span>Limit used</span><strong>{pct.toFixed(1)}%</strong></div>
         <div><span>Time elapsed</span><strong>{timePct.toFixed(0)}%</strong></div>
+        <div><span>Pace delta</span><strong>{formatPaceDelta(delta)}</strong></div>
         <div><span>Projected at reset</span><strong>{Math.round(peak)}%</strong></div>
         {#if resetsAt}
           <div><span>Resets</span><time datetime={resetsAt}>{formatCompactResetTimestamp(resetsAt)}</time></div>
@@ -347,7 +445,7 @@
     </div>
     {#if showDelta}
       <p class="pace-delta zone-text">
-        {delta > 0 ? `+${delta}%` : delta < 0 ? `−${Math.abs(delta)}%` : "0%"}
+        {formatPaceDelta(delta)}
       </p>
     {/if}
   </div>
@@ -368,10 +466,20 @@
     </button>
   </div>
 
-  {#if instances.length === 0}
+  {#if webError}
+    <div class="error-banner web-error" role="alert">
+      <span>⚠ {webError}</span>
+    </div>
+  {/if}
+
+  {#if loadingInstances}
     <div class="loading">
       <div class="spinner" aria-hidden="true"></div>
       <p>Loading accounts…</p>
+    </div>
+  {:else if instances.length === 0}
+    <div class="loading">
+      <p>No accounts configured.</p>
     </div>
   {/if}
 
@@ -387,20 +495,22 @@
       {#if !inst.has_session}
         <div class="needs-login">
           <p class="needs-login-text">
-            Not connected to {providerLabel(inst.provider)} yet.
+            Not connected to {providerLabel(inst.provider)} yet.{inTauri ? "" : " Log in from the Claudar desktop app."}
           </p>
-          <button
-            class="login-btn"
-            onclick={() => startLogin(inst)}
-            disabled={loggingIn[inst.name]}
-          >
-            {loggingIn[inst.name] ? "Waiting for login…" : "Log in now"}
-          </button>
+          {#if inTauri}
+            <button
+              class="login-btn"
+              onclick={() => startLogin(inst)}
+              disabled={loggingIn[inst.name]}
+            >
+              {loggingIn[inst.name] ? "Waiting for login…" : "Log in now"}
+            </button>
+          {/if}
         </div>
       {:else if error}
         <div class="error-banner" role="alert">
           <span>⚠ {error}</span>
-          {#if looksLikeAuthError(error)}
+          {#if inTauri && looksLikeAuthError(error)}
             <button
               class="login-btn"
               onclick={() => startLogin(inst)}
@@ -485,6 +595,10 @@
   }
 
   /* Error / loading */
+  .web-error {
+    margin-bottom: 0.7rem;
+  }
+
   .error-banner {
     display: flex;
     flex-direction: column;

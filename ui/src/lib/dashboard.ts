@@ -46,6 +46,11 @@ export function paceDelta(pct: number, timePct: number): number {
   return Math.round(pct - timePct);
 }
 
+/** Format a pace delta percentage with an explicit sign and Unicode minus. */
+export function formatPaceDelta(delta: number): string {
+  return delta > 0 ? `+${delta}%` : delta < 0 ? `−${Math.abs(delta)}%` : "0%";
+}
+
 /**
  * Estimate usage at reset. Backend predictions win when available; otherwise
  * extrapolate linearly. Early in a window the elapsed time is floored so a
